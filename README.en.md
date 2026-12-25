@@ -75,6 +75,15 @@ Upstream opens a Session in a complete DSH window. This fork adds a **focus wind
   run, and already-open windows follow within about 1.5 seconds. Session drafts, panel
   dock/pin state and window widths are deliberately excluded. An explicit removal leaves a
   tombstone so an old window cannot seed the value back.
+- **Open preference bridge for third-party plugins (rc4.6+)**: plugins can call
+  `window.dshMultiWindow.prefs.register({ id, keys, prefixes })` to declare their own
+  preference keys/prefixes without editing this fork. `onChange(listener)` delivers
+  `change` events for remote values applied to `localStorage` and `conflict` events when a
+  local write overwrote a value another window changed in the meantime; `diagnostics()`
+  reports rules, synced keys, pending queues, conflicts and the last error. The built-in
+  rule list now lives only in the Host (`lib/state.js`) and is shipped with every snapshot.
+  Direct property-style writes and deletes are reconciled by a periodic comparison. See
+  [DEV-ADAPTER.md](./DEV-ADAPTER.md) (Chinese) for the full API, limits and recipes.
 - **Compatibility work**: adapts authenticated entry URL collection for DSH `0.3.0-rc.4`;
   passes the anchor through preload; bounds session anchoring to 45 seconds; rewrites the
   sidecar `main.js` / `window-preload.js` on every open so an upgraded plugin never leaves
@@ -126,8 +135,10 @@ the **upstream** plugin, not this fork.
    workspace** (on by default) to restore the sidecar windows that were open at the last exit,
    with their positions and sizes. Turning it off stops restoration on the next launch.
 9. Change a pure front-end preference such as DrawAI in one window and other open windows
-   pick up the stored value within about 1.5 seconds. A panel that already cached its value
-   at mount time may need to be reopened or refreshed.
+   pick up the stored value within about 1.5 seconds. Third-party plugins can subscribe via
+   `window.dshMultiWindow.prefs.onChange` to refresh mounted panels; older panels that only
+   read at mount time may still need reopening or refreshing. Developer integration and
+   conflict handling: [DEV-ADAPTER.md](./DEV-ADAPTER.md) (Chinese).
 
 "More" is a menu, not a page, so it has no standalone button; its **panel rows** now show the
 small-window icon on hover and still support the right-click entry. Settings sections currently
@@ -149,9 +160,14 @@ header space).
   its own profile, isolated from the main/full window's panel-docking preference.
 - The Environment window scrolls with its expanded sections; multiple simultaneous
   Environment windows for different Sessions are not implemented yet.
-- Cross-window sync uses an allowlist of preference keys rather than copying all of
-  localStorage. The Host, sessions and settings documents are already shared; a third-party
-  panel that cached a preference at mount time may need reopening after a remote update.
+- Cross-window sync carries only built-in rules and keys/prefixes explicitly registered by
+  a plugin; it never copies all of localStorage. Values are strings only (up to 2,000,000
+  characters per key) and the bridge covers `localStorage` only (other stores can mirror
+  their preferences into a registered key, as described in [DEV-ADAPTER.md](./DEV-ADAPTER.md)).
+  Concurrent writes to one key are last-write-wins: a `conflict` event reports the value
+  that was overwritten but nothing is merged automatically. The Host, sessions and settings
+  documents are already shared; a third-party panel that cached a preference at mount time
+  without subscribing to `onChange` may still need reopening after a remote update.
 - A focus window hides the left sidebar column by default (0px), then toggles to the official
   56px collapsed rail as its expanded tier. It relies on the official
   `data-sidebar-collapsed` state and `ctx.layout.toggleSidebar()`; DSH sidebar refactors may

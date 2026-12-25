@@ -182,6 +182,55 @@ visible at `[10,18,36,36]`, official toggle hidden; clicking the toggle moved to
 it returned to `hidden`. Screenshot checks of both conversation and DrawAI focus windows
 confirmed no overlap with the toggle; the detached Environment window remains panel-only.
 
+### 2026-12-25 preference bridge follow-up (rc4.6)
+
+The maintainer asked for a way to let other plugin developers adapt their own preferences
+to the cross-window bridge, and for the existing bridge to be strengthened. AI-generated
+changes in this round:
+
+- `lib/state.js`: built-in rule list becomes the single source of truth; added persisted,
+  validated third-party registrations (`registerPreferences` / `unregisterPreferences` /
+  `preferenceRules`), ownership/overlap rejection, and `base`-compared conflict reporting in
+  `updatePreferences`. `STATE_VERSION` raised to 2 (legacy state files still load).
+- `lib/index.js`: new `POST /api/multi-window.preferences.register` route for registering
+  or unregistering an owner; snapshots now include `rules`.
+- `lib/window-main.js` / `lib/window-preload.js`: snapshot envelope now carries tombstones
+  and revision; the preload removes tombstoned keys before writing entries and keeps a
+  legacy fallback for a plain map.
+- `lib/client.js`: rewrote `installSharedPreferences()` around Host-supplied rules,
+  buffered pre-hydration writes, out-of-band write/delete reconciliation, retained pending
+  queues with base tracking, host-reported conflict events, diagnostics, and the public
+  `window.dshMultiWindow.prefs` API plus `dsh-multi-window:ready` /
+  `dsh-multi-window:preference` events.
+- `DEV-ADAPTER.md` added; README / English README / CHANGELOG / FORK-NOTES updated.
+
+Verification recorded for this round (local tests written by the AI agent, not an
+independent audit):
+
+- 17 Node assertions against `lib/state.js` (rules, registrations, ownership rejection,
+  restart persistence, legacy state upgrade, unregister tombstones);
+- 8 sandbox assertions for `window-main.js` `readPreferenceSnapshot` and
+  `window-preload.js` (envelope, tombstones before entries, legacy map fallback, anchor);
+- 10 assertions calling the real `lib/index.js` route handlers registered through a stub
+  `connection.fetch` (GET rules, register/unregister, `base` conflict reporting);
+- 12 deterministic two-window mock-bridge checks (dynamic rules, seeding, bidirectional
+  sync, property-style writes and deletes, tombstone removal, concurrent-write conflict,
+  diagnostics, unsubscribe, unregister cleanup, disposal);
+- live CDP probes on two isolated `dsh-window.exe` instances against the running Host
+  after hot-reloading `include:multi-window` (`application: applied`, `warnings: []`):
+  both windows reported `apiVersion: 1`, hydrated state and 12 built-in rules; a
+  third-party test owner (`dsh-selftest-live-rc46`, keys/prefix
+  `dsh-selftest-live.custom` / `dsh-selftest-live.`) registered, persisted as state
+  version 2, was adopted by the other window, synced set/remove/attribute-assignment/
+  direct-delete changes with `change` events, rejected an overlapping owner with
+  `reason: "claimed"`, reported a delayed-write conflict (`local: "from-A"`,
+  `remote: "from-B"`, `resolution: "local-overwrote"`) while the other window saw the
+  overwrite, and on unregister removed the test entries from the Host, left only
+  tombstones, and both windows dropped their local copies and stopped syncing the key.
+  Built-in preference entries were unchanged throughout. Test owners were unregistered;
+  probe processes and temporary profiles were removed. The maintainer's already-open
+  windows were not inspected directly.
+
 ## License of the AI-generated changes
 
 - Upstream code is **MIT**; its original notice is preserved verbatim in

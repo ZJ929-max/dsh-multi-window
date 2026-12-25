@@ -77,14 +77,21 @@
 ## 跨窗口前端偏好同步
 
 - 根因：每个侧窗用独立 `--user-data-dir`，主桌面窗是 `dsh-app://app` 自定义来源，Chromium localStorage 天然按 profile/origin 隔离；插件没有开启额外隔离选项。内核 API、会话、设置文档由同一 Host 提供，所以内核相关状态一致，而 DrawAI 的 `dsh-drawai.prefs` 等纯浏览器偏好各存各的。
-- Host 新增 `GET/POST /api/multi-window.preferences`；`state.json` 的 `preferences.entries` 保存 `key -> string`，`revision` 每次有效变更 +1，`removed` 保存最近 2000 个被显式删除的 key（tombstone）。同一 key 再次 set 会清掉 tombstone。
+- Host 侧（`lib/state.js`、`lib/index.js`）：
+  - `GET/POST /api/multi-window.preferences`；`state.json`（`version: 2`）的 `preferences.entries` 保存 `key -> string`，`revision` 每次有效变更或规则变更 +1，`removed` 保存最近 2000 个被显式删除的 key（tombstone）。同一 key 再次 set 会清掉 tombstone。
+  - **内置白名单只存在 Host 一份**（`SHARED_PREFERENCE_PATTERNS`），随每个快照的 `rules.builtin`（正则源）下发；客户端不再保留副本，而是动态编译 Host 规则 + 第三方注册的 `keys` / `prefixes`。
+  - 新增 `POST /api/multi-window.preferences.register`：第三方插件以 `{ id, keys?, prefixes? }` 声明偏好键，或 `{ unregister: true, id }` 撤销。声明持久化在 `preferences.registrations`，并随快照广播；键/前缀按所有者先到先得，重叠声明返回 `rejected[].reason = "claimed"` 与 `owner`。内置白名单不受影响。
+  - `updatePreferences` 接受可选 `base`（写入方上次同步到的 Host 值）：若当前存储值既不是 `base` 也不是新值，说明另一窗口在期间改过同一键，Host 仍按后写者胜应用本次写入，但在响应 `conflicts: [{ key, current, incoming }]` 报告被覆盖的值。
 - 客户端 `installSharedPreferences()` 在所有窗口安装：
-  1. 启动时 GET 快照，把 Host 值写入本地原始 localStorage（绕过自己的 patch）；新侧窗的 `window-preload.js` 在页面脚本执行前通过 `ipcRenderer.sendSync('dsh-mw:prefs:snapshot')` 拿到 `window-main.js` 读取的同一份 entries 并预写入，保证 DrawAI 等组件首次挂载就读到共享值。
-  2. 包装 `Storage.prototype.setItem/removeItem/clear`，只拦截当前窗口 `localStorage` 的白名单 key，去抖 30–50ms POST 到 Host；Host 回包更新 revision，其他窗口每 1.5 秒轮询并在 revision 增大时应用差异（隐藏/最小化窗口也轮询）。删除会同步到其他窗口；tombstone 防止旧窗口启动时把已删除的值重新种回去。
-  3. 首次启用时主窗口优先上传本地已有值，侧窗等 1.5 秒后再补种 Host 缺失的白名单值，避免侧窗旧副本先入为主。
-- 共享白名单（Host 与客户端保持一致）：`dsh-*.prefs`（如 `dsh-drawai.prefs`）、`dsh.keybindings.v1`、`dsh.workspace.view.*`、`dsh.terminal.shell`、`dsh.sessionPanel.sectionOrder`、`dsh.sidebar-files.workspace-search.v1`、`dsh.schedule.recent-time-zones.v1`、`dsh.agent-preset.composer-notice-dismissed`、`dsh.forge.worktreeNamePrefixed`、`dsh-better-ui-motion.settings.v1`、`dsh-undo-savepoint-keys`、`ofm.*` / `ofm:*`。
-- 明确**不**共享：`dsh.sessionPanel.pinned`、`dsh.conversation.session-*`、`dsh.sidebar-right.v1.*`、`dsh.layout.widths`、dsh 会话草稿/终端绑定等工作区/窗口临时状态；`drawai.center.v1.*` 最近记录也不在白名单内，避免把一台窗口的历史记录混进其他窗口。`dsh-tweakeroo:*` 已有它自己的 Host 同步，不重复接管。
-- 已打开的面板若在挂载时缓存了旧值（如 DrawAI 的 React state），需要重新打开/刷新面板重新读取；localStorage 本身和其他窗口的值会实时同步。
+  1. 启动时 GET 快照（含 `rules`），把 Host 值写入本地原始 localStorage（绕过自己的 patch）；新侧窗的 `window-preload.js` 在页面脚本执行前通过 `ipcRenderer.sendSync('dsh-mw:prefs:snapshot')` 拿到 `window-main.js` 读出的 `{ entries, removed, revision }`，**先应用 tombstone 删除旧键，再写入 entries**（兼容旧版纯 map 返回值），减少页面最早读到的已删除旧值。
+  2. 包装 `Storage.prototype.setItem/removeItem/clear`，只拦截允许的 key，去抖 30–50ms POST 到 Host；在规则到达前的启动期写入先记录，规则到达后按真实规则补入队列。Host 回包更新 revision；其他窗口每 1.5 秒轮询并在 revision 增大时应用差异（隐藏/最小化窗口也轮询）。删除会同步到其他窗口；tombstone 防止旧窗口启动时把已删除的值重新种回去。
+  3. 属性赋值 / `delete localStorage.foo` 不经过上述方法：每轮轮询（约 1.5 秒）与 `focus` 时先对比「已允许键的本地值」与「Host 已知值」，发现差异（含本地直接删除）补入队列上传。
+  4. 首次启用时主窗口优先上传本地已有值，侧窗等 1.5 秒后再补种 Host 缺失的允许键值；第三方注册新规则后也会把本地已有、Host 缺失的键值补种过去（respect tombstone）。
+  5. 写入队列在 Host 确认前不会丢弃；请求失败 1 秒后重试；被 Host 拒绝的键记入 `diagnostics().lastError` 并停止重试，避免死循环。
+- **第三方开发者 API**：`window.dshMultiWindow.prefs = { apiVersion: 1, register, unregister, onChange, diagnostics }`；安装完成派发 `dsh-multi-window:ready`，变化/冲突另有 DOM 事件 `dsh-multi-window:preference`。`onChange` 的 `change` 事件带 `{ key, value, previous, source: "hydrate" | "remote", at }`（`hydrate` 即使 preload 已写入同值也会发一次，方便挂载期缓存的面板刷新）；`conflict` 事件带 `{ key, local, remote, pending: "set" | "remove", resolution: "local-overwrote" }`。完整 API、限制与接入样例见 [DEV-ADAPTER.md](./DEV-ADAPTER.md)。
+- 权限与范围：只搬运字符串偏好（单键 ≤2,000,000 字符），只覆盖 `localStorage`；不复制整份 localStorage，不自动合并冲突（last-write-wins + `conflict` 提示，合并由调用方自行决定并写回）。
+- 明确**不**共享：会话草稿、终端绑定、面板停靠/固定状态、窗口宽度、`drawai.center.v1.*` 最近记录等窗口内临时/历史状态；第三方插件只应注册用户可见的纯偏好键。`dsh-tweakeroo:*` 已有它自己的 Host 同步，不重复接管。
+- 已打开且只在挂载时读取一次 `localStorage` 的面板若没有订阅 `onChange`，仍可能需要重新打开/刷新面板；`localStorage` 本身和其他窗口的值会同步，订阅了 `onChange` 的面板可立即刷新自己的内存 store。
 
 ## 没有改动
 

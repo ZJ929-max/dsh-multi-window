@@ -1,7 +1,7 @@
 {
   "name": "dsh-multi-window",
-  "version": "0.1.0-rc4.5",
-  "description": "DSH plugin fork: native multi-window with chrome-free focus windows, detached Environment window, remembered workspace and shared front-end preferences.",
+  "version": "0.1.0-rc4.6",
+  "description": "DSH plugin fork: native multi-window with chrome-free focus windows, detached Environment window, remembered workspace and an open, conflict-aware cross-window preference bridge.",
   "type": "module",
   "main": "lib/index.js",
   "icon": "icon.svg",
@@ -18,6 +18,7 @@
     "README.en.md",
     "CHANGELOG.md",
     "FORK-NOTES.md",
+    "DEV-ADAPTER.md",
     "AI-DISCLOSURE.md",
     "LICENSE",
     "LICENSE-MIT",

@@ -5,6 +5,47 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Fork changes — 2026-12-25 (local rc4.6)
+
+### Added
+
+- **Open preference bridge for third-party plugins**: `window.dshMultiWindow.prefs`
+  (`apiVersion: 1`) now exposes `register({ id, keys, prefixes })`, `unregister(id)`,
+  `onChange(listener)` and `diagnostics()`, plus the `dsh-multi-window:ready` and
+  `dsh-multi-window:preference` DOM events.
+- Host route `POST /api/multi-window.preferences.register` stores each owner's declaration in
+  `state.json` (`preferences.registrations`, state `version: 2`). Declarations are broadcast
+  to every window with the preferences snapshot; overlapping keys/prefixes from another
+  owner are rejected with `reason: "claimed"` and the current `owner`.
+- `change` events with `source: "hydrate" | "remote"`, including one hydrate event per
+  snapshot key even when the preload already wrote the same value, so mounted panels can
+  refresh cached preferences.
+- `conflict` events: each client write carries its last-known Host value as `base`; when
+  the Host finds another window's value in place it still applies the write
+  (last-write-wins) but reports what was overwritten in `conflicts` and the client emits
+  `{ type: "conflict", key, local, remote, pending, resolution: "local-overwrote" }`.
+- `DEV-ADAPTER.md`: third-party integration guide with API reference, limits, conflict
+  handling and recipes for non-localStorage stores.
+
+### Changed
+
+- The built-in preference rule list now lives only in the Host (`lib/state.js`) and is
+  shipped to windows as `rules` in every snapshot; the client compiles those patterns and
+  the registered keys/prefixes dynamically instead of keeping a second built-in copy.
+- `Storage.prototype.setItem/removeItem/clear` writes made before the first snapshot are
+  buffered and replayed through the real rules; stable storage can also be written via
+  property assignment or `delete localStorage.foo`, which the bridge now reconciles on each
+  poll tick (within about 1.5 s) and uploads, including out-of-band deletions.
+- Pending writes stay queued until the Host actually accepts them; edits made while a
+  request is in flight are kept as a newer pending value; rejected keys are reported in
+  `diagnostics().lastError` instead of retrying forever.
+- Sidecar preload snapshot is now `{ entries, removed, revision }`: `window-preload.js`
+  removes tombstoned keys before writing entries and still accepts the legacy plain map.
+- Unregistering an owner now leaves tombstones for the keys it loses, and client windows
+  apply tombstones even when a key's rule is gone; stale local copies on every window are
+  removed on the next sync instead of lingering with no owner.
+- `README.md`, `README.en.md`, `FORK-NOTES.md` and `AI-DISCLOSURE.md` updated for rc4.6.
+
 ## Fork changes — 2026-12-23 (local rc4.5)
 
 ### Changed
